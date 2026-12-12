@@ -168,6 +168,17 @@ describe('api/bff/wallet/balance — the gateway says TOKEN_EXPIRED although the
   }
 });
 
+/** The gateway: the refresh succeeds; the first call is 401; the retry with the new token THROWS. */
+function failAfterRefresh() {
+  let n = 0;
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    if (String(input).includes('/api/v1/auth/refresh')) return refreshAnswer('ok');
+    n += 1;
+    if (n === 1) return json({}, 401);
+    throw new Error('socket hang up');
+  }));
+}
+
 describe('api/payment/create', () => {
   const body = { amount: 1, currency: 'PI', payment_method: 'pi' };
   const run = async () => (await import('@/app/api/payment/create/route')).POST(post('/api/payment/create', SESSION, body));
@@ -178,13 +189,7 @@ describe('api/payment/create', () => {
     expectRotated(res);
   });
   it('a failure AFTER the refresh still carries the rotated session (the spent token is gone)', async () => {
-    let n = 0;
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
-      if (String(input).includes('/api/v1/auth/refresh')) return refreshAnswer('ok');
-      n += 1;
-      if (n === 1) return json({}, 401);
-      throw new Error('socket hang up');
-    }));
+    failAfterRefresh();
     const res = await run();
     expect(res.status).toBe(503);
     expectRotated(res);
@@ -208,6 +213,12 @@ for (const [name, path, extra] of [
       expect(res.status).toBe(200);
       expectRotated(res);
     });
+    it('a failure AFTER the refresh still carries the rotated session (the spent token is gone)', async () => {
+      failAfterRefresh();
+      const res = await run();
+      expect(res.status).toBe(503);
+      expectRotated(res);
+    });
     for (const mode of FAILURES) {
       it(`refresh ${mode}`, async () => {
         gateway(mode, () => json({}, 401));
@@ -228,6 +239,26 @@ describe('api/payment/approve', () => {
     expect(res.status).toBe(200);
     expectRotated(res);
     expect(calls.some((u) => u.includes('localhost/api/auth/refresh'))).toBe(false);
+  });
+  it('a failure AFTER the refresh still carries the rotated session (the spent token is gone)', async () => {
+    failAfterRefresh();
+    const res = await run();
+    expect(res.status).toBe(500);
+    expectRotated(res);
+  });
+  it('piId flow: the create is retried after a refresh, then the approve fails — the rotated session still goes back', async () => {
+    let n = 0;
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes('/api/v1/auth/refresh')) return refreshAnswer('ok');
+      n += 1;
+      if (n === 1) return json({}, 401);                                   // create → 401
+      if (n === 2) return json({ data: { payment: { id: 'db-1' } } }, 201); // create retried
+      return json({ error: 'approve failed' }, 502);                       // approve fails
+    }));
+    const res = await (await import('@/app/api/payment/approve/route')).POST(
+      post('/api/payment/approve', SESSION, { paymentId: 'pi-2', amount: 1 }));
+    expect(res.status).toBe(502);
+    expectRotated(res);
   });
   for (const mode of FAILURES) it(`refresh ${mode}`, async () => { gateway(mode, () => json({}, 401)); await expectC6(await run(), mode); });
 });

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { NextRequest, NextResponse } from 'next/server';
 import { jwtVerify } from 'jose';
+import { refreshSession, writeRotated, RETRY_AFTER_S, type RefreshOk } from '@/lib/server/session-refresh';
 
 // ══════════════════════════════════════════════════════════════
 //  BFF Handler Factory — v3
@@ -110,65 +111,17 @@ async function extractContext(req: NextRequest): Promise<BFFContext> {
 }
 
 // ─── Server-side token refresh ────────────────────────────────
-// The access token lives ~1h and the backend rotates refresh tokens
-// (single-use). Refreshing from the BROWSER proved fragile in Pi Browser
-// (the rotated cookie didn't persist → "Refresh token already used" → dead
-// session). So the BFF refreshes HERE: gateway refresh → run the handler with
-// the new token → set the rotated cookies on THIS response, which the browser
-// stores because it accompanies a normal same-origin request.
+// The access token lives ~1h and the backend rotates refresh tokens (single-use).
+// Refreshing from the BROWSER proved fragile in Pi Browser (the rotated cookie didn't
+// persist → "Refresh token already used" → dead session). So the BFF refreshes HERE,
+// through the ONE shared refresh (lib/server/session-refresh.ts: single-flight, the
+// three outcomes, every rotated cookie — tec_csrf and tec_user included, C-123 §2).
+//   ok          → run the handler with the new token; EVERY response carries the pair
+//   refused     → 401 TOKEN_EXPIRED, as before
+//   unavailable → 503 + Retry-After — never 401: a blip is not a signed-out person (C-6)
 
-interface RefreshedTokens { token: string; refreshToken: string | null }
-
-// Single-flight per refresh-token value: the Hub fires several BFF calls at
-// once on mount; without this, each would race to consume the SAME single-use
-// refresh token and all but one would burn as "Refresh token already used".
-const inflightRefresh = new Map<string, Promise<RefreshedTokens | null>>();
-
-async function refreshAtGateway(req: NextRequest): Promise<RefreshedTokens | null> {
-  const refresh = req.cookies.get('tec_refresh_token')?.value;
-  const gateway = process.env.API_GATEWAY_URL ?? '';
-  if (!refresh || !gateway) return null;
-
-  const existing = inflightRefresh.get(refresh);
-  if (existing) return existing;
-
-  const attempt = (async (): Promise<RefreshedTokens | null> => {
-    try {
-      const res = await fetch(`${gateway}/api/v1/auth/refresh`, {
-        method:  'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${refresh}` },
-        cache:   'no-store',
-      });
-      if (!res.ok) return null;
-
-      const data  = await res.json().catch(() => ({}));
-      const token = data.token ?? data.accessToken ?? data.data?.token ?? data.data?.accessToken ?? null;
-      if (!token) return null;
-
-      return { token, refreshToken: data.refreshToken ?? data.data?.refreshToken ?? null };
-    } catch {
-      return null;
-    }
-  })();
-
-  inflightRefresh.set(refresh, attempt);
-  // Keep the resolved promise for 5s so stragglers reuse the result instead of
-  // re-consuming the (now rotated) token, then clean up.
-  attempt.finally(() => { setTimeout(() => inflightRefresh.delete(refresh), 5000); });
-  return attempt;
-}
-
-// sameSite:'none' — matches pi-login/refresh (embedded Pi Browser rejects 'lax').
-function setRefreshedCookies(res: NextResponse, refreshed: RefreshedTokens): void {
-  const base = { secure: true, sameSite: 'none' as const, partitioned: true, path: '/' };
-  res.cookies.set('tec_access_token', refreshed.token, {
-    ...base, httpOnly: false, maxAge: 60 * 60 * 24,
-  });
-  if (refreshed.refreshToken) {
-    res.cookies.set('tec_refresh_token', refreshed.refreshToken, {
-      ...base, httpOnly: true, maxAge: 60 * 60 * 24 * 7,
-    });
-  }
+class SessionUnavailableError extends AppError {
+  constructor() { super('The session could not be renewed right now. Try again shortly.', 503, 'SESSION_REFRESH_UNAVAILABLE'); }
 }
 
 // ─── Handler Config ───────────────────────────────────────────
@@ -181,6 +134,13 @@ export interface HandlerConfig<TInput, TOutput> {
     input: TInput;
     ctx:   BFFContext;
     req:   NextRequest;
+    /**
+     * For a handler whose gateway call answers TOKEN_EXPIRED although the token
+     * verified here: refresh once through the shared refresh and get the new token.
+     * The rotated session is then set on whatever this route answers. Throws 401
+     * TOKEN_EXPIRED when refused, 503 SESSION_REFRESH_UNAVAILABLE when temporary.
+     */
+    renewSession: () => Promise<string>;
   }) => Promise<TOutput>;
 }
 
@@ -195,11 +155,25 @@ export function createHandler<TInput = Record<string, never>, TOutput = unknown>
 
     // Set when the access token expired and the gateway gave us a new pair;
     // every response path below must carry these cookies back to the browser.
-    let refreshed: RefreshedTokens | null = null;
+    let refreshed: RefreshOk | null = null;
     const respond = (body: unknown, init: { status?: number; headers?: Record<string, string> } = {}): Response => {
       const res = NextResponse.json(body, init);
-      if (refreshed) setRefreshedCookies(res, refreshed);
+      if (refreshed) writeRotated(res, req, refreshed);
       return res;
+    };
+    /** The shared refresh, once per request: the new token, or a 401 / 503 thrown. */
+    const renew = async (expired: AppError): Promise<string> => {
+      if (refreshed) return refreshed.accessToken;
+      const outcome = await refreshSession(req);
+      if (outcome.kind === 'refused') throw expired;
+      if (outcome.kind === 'unavailable') {
+        console.warn('[BFF] refresh unavailable', { path: req.nextUrl.pathname, reason: outcome.reason });
+        throw new SessionUnavailableError();
+      }
+      refreshed = outcome;
+      // Handlers read the token from req.cookies — give them the fresh one.
+      req.cookies.set('tec_access_token', outcome.accessToken);
+      return outcome.accessToken;
     };
 
     try {
@@ -209,11 +183,7 @@ export function createHandler<TInput = Record<string, never>, TOutput = unknown>
           ctx = await extractContext(req);
         } catch (authErr) {
           if (!(authErr instanceof TokenExpiredError)) throw authErr;
-          refreshed = await refreshAtGateway(req);
-          if (!refreshed) throw authErr; // no refresh possible → 401 TOKEN_EXPIRED
-          ctx = await contextFromToken(refreshed.token, req);
-          // Handlers read the token from req.cookies — give them the fresh one.
-          req.cookies.set('tec_access_token', refreshed.token);
+          ctx = await contextFromToken(await renew(authErr), req);
         }
       }
 
@@ -231,7 +201,10 @@ export function createHandler<TInput = Record<string, never>, TOutput = unknown>
       }
 
       // 4) Execute handler
-      const result = await config.handler({ input, ctx, req });
+      const result = await config.handler({
+        input, ctx, req,
+        renewSession: () => renew(new TokenExpiredError()),
+      });
 
       // 5) Log success
       console.info('[BFF]', {
@@ -271,7 +244,13 @@ export function createHandler<TInput = Record<string, never>, TOutput = unknown>
         });
         return respond(
           { error: err.code, message: err.message },
-          { status: err.status, headers: { 'X-Request-Id': ctx.requestId } },
+          {
+            status: err.status,
+            headers: {
+              'X-Request-Id': ctx.requestId,
+              ...(err instanceof SessionUnavailableError && { 'Retry-After': String(RETRY_AFTER_S) }),
+            },
+          },
         );
       }
 

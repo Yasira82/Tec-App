@@ -21,8 +21,9 @@ describe('withAccountId', () => {
     expect(withAccountId(undefined, 'acct-oldest')).toBeUndefined();
   });
 
-  it('the refresh route uses it on the user auth-service returned', () => {
-    const route = readFileSync(join(process.cwd(), 'src/app/api/auth/refresh/route.ts'), 'utf8');
-    expect(route).toMatch(/withAccountId\(req\.cookies\.get\('tec_user'\)\?\.value, data\.user\?\.id/);
+  it('the shared refresh (every server path, the refresh route included) uses it on the user auth-service returned', () => {
+    const shared = readFileSync(join(process.cwd(), 'src/lib/server/session-refresh.ts'), 'utf8');
+    expect(shared).toMatch(/withAccountId\(req\.cookies\.get\('tec_user'\)\?\.value, ok\.accountId\)/);
+    expect(shared).toMatch(/const accountId = data\.user\?\.id \?\? data\.data\?\.user\?\.id/);
   });
 });

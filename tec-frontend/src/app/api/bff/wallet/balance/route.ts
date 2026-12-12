@@ -1,5 +1,4 @@
-import { createHandler } from '@/lib/bff/createHandler';
-import { NextResponse }  from 'next/server';
+import { createHandler, AppError } from '@/lib/bff/createHandler';
 
 const fetchWallet = async (token: string, userId: string, requestId: string, gatewayUrl: string) =>
   fetch(`${gatewayUrl}/api/wallets?userId=${encodeURIComponent(userId)}`, {
@@ -13,42 +12,28 @@ const fetchWallet = async (token: string, userId: string, requestId: string, gat
 
 export const GET = createHandler({
   requireAuth: true,
-  handler: async ({ ctx, req }) => {
+  handler: async ({ ctx, req, renewSession }) => {
     const gatewayUrl = process.env.API_GATEWAY_URL ?? '';
-    let token        = req.cookies.get('tec_access_token')?.value ?? '';
+    const token      = req.cookies.get('tec_access_token')?.value ?? '';
 
     let res = await fetchWallet(token, ctx.userId, ctx.requestId, gatewayUrl);
+    let errData: { error?: { code?: string } } | null = null;
 
-    // ✅ Token expired → auto refresh
+    // The gateway says the token expired although it verified here (it is at the edge of
+    // its life): refresh once through the shared refresh and ask again. A refused refresh
+    // throws 401 TOKEN_EXPIRED, a temporary one 503 — never a balance of 0 (C-1 + C-6).
     if (res.status === 401) {
-      const errData = await res.json().catch(() => ({}));
+      errData = await res.json().catch(() => ({}));
       if (errData?.error?.code === 'TOKEN_EXPIRED') {
-        const refreshRes = await fetch(`${req.nextUrl.origin}/api/auth/refresh`, {
-          method:  'POST',
-          headers: {
-            'Cookie':        req.headers.get('cookie') ?? '',
-            'x-csrf-token':  req.cookies.get('tec_csrf')?.value ?? '',
-            'Content-Type':  'application/json',
-          },
-        });
-
-        if (refreshRes.ok) {
-          const refreshData = await refreshRes.json().catch(() => ({}));
-          const newToken    = refreshData.token ?? '';
-          if (newToken) {
-            token = newToken;
-            res   = await fetchWallet(token, ctx.userId, ctx.requestId, gatewayUrl);
-          }
-        }
+        res     = await fetchWallet(await renewSession(), ctx.userId, ctx.requestId, gatewayUrl);
+        errData = null;
       }
     }
 
     if (!res.ok) {
-      const errData = await res.json().catch(() => ({}));
-      const code    = errData?.error?.code;
-      // ✅ ابعت 401 للـ client لو TOKEN_EXPIRED بعد الـ refresh
-      if (code === 'TOKEN_EXPIRED') {
-        return NextResponse.json({ error: 'TOKEN_EXPIRED' }, { status: 401 });
+      const body = errData ?? await res.json().catch(() => ({}));
+      if (body?.error?.code === 'TOKEN_EXPIRED') {
+        throw new AppError('Token expired', 401, 'TOKEN_EXPIRED');
       }
       return { balance: '0', currency: 'PI', address: null, walletId: null };
     }

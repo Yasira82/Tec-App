@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { gatewayPost, getAccessToken } from '@/lib/server/payment-gateway';
+import { gatewayPost, getAccessToken, respondGateway } from '@/lib/server/payment-gateway';
 
 export async function POST(request: NextRequest) {
   if (!getAccessToken(request)) {
@@ -13,10 +13,11 @@ export async function POST(request: NextRequest) {
 
   // Singular /api/payment/ path matches gateway routing. gatewayPost refreshes
   // an expired token once so the incomplete payment is always resolved.
-  const { status, data } = await gatewayPost(
+  const result = await gatewayPost(
     request,
     '/api/payment/resolve-incomplete',
     { pi_payment_id },
   );
-  return NextResponse.json(data, { status });
+  // The rotated session (if the token was refreshed) and Retry-After travel with the answer (C-1 + C-6).
+  return respondGateway(request, result);
 }

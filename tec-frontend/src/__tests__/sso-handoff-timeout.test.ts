@@ -26,21 +26,26 @@ import { join } from 'node:path';
 const read = (p: string) => readFileSync(join(process.cwd(), p), 'utf8');
 
 const sso     = read('src/app/api/auth/sso/route.ts');
-const refresh = read('src/app/api/auth/refresh/route.ts');
+const route   = read('src/app/api/auth/refresh/route.ts');
+// The refresh route's gateway call lives in the shared server refresh since C-1 + C-6
+// (tec-core-backend REFRESH_ROTATION_DESIGN.md §5.3): its bound is checked there.
+const refresh = read('src/lib/server/session-refresh.ts');
 
 describe('every outbound hop in the login handoff is bounded', () => {
   it('the SSO route bounds its refresh call', () => {
     expect(sso).toMatch(/signal:\s*AbortSignal\.timeout\(REFRESH_TIMEOUT_MS\)/);
   });
 
-  it('the refresh route bounds its gateway call', () => {
-    expect(refresh).toMatch(/signal:\s*AbortSignal\.timeout\(GATEWAY_TIMEOUT_MS\)/);
+  it('the refresh route bounds its gateway call (through the shared refresh)', () => {
+    expect(route).toMatch(/refreshSession\(req\)/);
+    expect(refresh).toMatch(/signal:\s*AbortSignal\.timeout\(timeoutMs\)/);
+    expect(refresh).toMatch(/timeoutMs = GATEWAY_TIMEOUT_MS/);
   });
 
   it('leaves NO fetch in either route without a signal', () => {
     // The guard that matters. A future hop added without a bound re-opens the
     // exact failure, and it re-opens it silently.
-    for (const [name, src] of [['sso', sso], ['refresh', refresh]] as const) {
+    for (const [name, src] of [['sso', sso], ['refresh', route], ['session-refresh', refresh]] as const) {
       const calls = src.split('fetch(').length - 1;
       const bounded = src.split('AbortSignal.timeout(').length - 1;
       expect(`${name}: ${bounded} bounded of ${calls}`).toBe(`${name}: ${calls} bounded of ${calls}`);
@@ -80,13 +85,16 @@ describe('a failed refresh degrades — it does not abort the handoff', () => {
 });
 
 describe('the refresh route names the hop that died', () => {
-  it('answers 502 with a reason instead of hanging', () => {
-    expect(refresh).toContain("error: 'gateway_unreachable'");
-    expect(refresh).toMatch(/status:\s*502/);
-    expect(refresh).toContain("console.error('[refresh] gateway unreachable'");
+  // C-6: a temporary failure is 503 + Retry-After, never 401 and never a bare 502.
+  // The reason is written to the log (C-96), bounded; the body says what to do.
+  it('answers 503 with Retry-After instead of hanging, and logs the reason', () => {
+    expect(route).toContain('sessionUnavailable()');
+    expect(route).toContain("console.error('[refresh] unavailable', { reason: outcome.reason })");
+    expect(refresh).toContain("'Retry-After': String(RETRY_AFTER_S)");
+    expect(refresh).toMatch(/status:\s*503/);
   });
 
-  it('bounds the reason so an error cannot become the body', () => {
+  it('bounds the reason so an error cannot become a log flood', () => {
     expect(refresh).toMatch(/reason\.slice\(0,\s*\d+\)/);
   });
 });

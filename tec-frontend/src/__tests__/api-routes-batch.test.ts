@@ -91,13 +91,15 @@ describe('POST /api/auth/refresh', () => {
     expect(res.status).toBe(401);
   });
 
-  it('returns 502 if gateway returns no access token', async () => {
+  it('returns 503 + Retry-After if gateway returns no access token (C-6: temporary, not a sign-out)', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
       ok: true, status: 200, json: async () => ({ data: {} }),
     } as Response);
     const { POST } = await import('@/app/api/auth/refresh/route');
     const res = await POST(req({ method: 'POST', cookies: { tec_refresh_token: 'old-tok' } }));
-    expect(res.status).toBe(502);
+    expect(res.status).toBe(503);
+    expect(res.headers.get('Retry-After')).toBe('5');
+    expect(res.cookies.getAll()).toEqual([]);
   });
 
   it('sets cookies and returns new token on success (data.token)', async () => {
@@ -115,19 +117,23 @@ describe('POST /api/auth/refresh', () => {
     expect(cookieNames).toContain('tec_refresh_token');
   });
 
-  it('sets cookies without new refresh token (no refreshToken in response)', async () => {
+  it('an access token WITHOUT a refresh token is not a success: 503, no cookie (review of #334)', async () => {
+    // auth-service always rotates. Accepting the access token alone would leave the
+    // browser holding the refresh token that was just spent.
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
       ok: true, status: 200, json: async () => ({ accessToken: 'new-access-tok' }),
     } as Response);
     const { POST } = await import('@/app/api/auth/refresh/route');
     const res = await POST(req({ method: 'POST', cookies: { tec_refresh_token: 'old-tok' } }));
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(503);
+    expect(res.headers.get('Retry-After')).toBe('5');
+    expect(res.cookies.getAll()).toEqual([]);
   });
 
-  it('returns 502 and NAMES the hop when the gateway cannot be reached', async () => {
-    // Was 500. A 500 says "this route broke"; the route did not break — the
-    // gateway did not answer, which is a 502, and the caller now gets told
-    // which hop died instead of a bare "Internal Server Error".
+  it('returns 503 and NAMES the hop when the gateway cannot be reached', async () => {
+    // Was 500, then 502. C-6 (tec-core-backend REFRESH_ROTATION_DESIGN.md §5.3): a
+    // temporary failure is 503 + Retry-After, never 401 — and the caller is still
+    // told which hop died instead of a bare "Internal Server Error".
     //
     // The change that matters more is not visible in the status: this branch
     // is only REACHABLE because the fetch is now bounded. Unbounded, a gateway
@@ -136,9 +142,10 @@ describe('POST /api/auth/refresh', () => {
     vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new Error('ECONNREFUSED'));
     const { POST } = await import('@/app/api/auth/refresh/route');
     const res = await POST(req({ method: 'POST', cookies: { tec_refresh_token: 'old-tok' } }));
-    expect(res.status).toBe(502);
+    expect(res.status).toBe(503);
+    expect(res.headers.get('Retry-After')).toBe('5');
     const body = await res.json();
-    expect(body.error).toBe('gateway_unreachable');
+    expect(body.error).toBe('SESSION_REFRESH_UNAVAILABLE');
     expect(body.reason).toContain('ECONNREFUSED');
   });
 
@@ -153,7 +160,7 @@ describe('POST /api/auth/refresh', () => {
     vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(timeout);
     const { POST } = await import('@/app/api/auth/refresh/route');
     const res = await POST(req({ method: 'POST', cookies: { tec_refresh_token: 'old-tok' } }));
-    expect(res.status).toBe(502);
+    expect(res.status).toBe(503);
     expect((await res.json()).reason).toContain('TimeoutError');
   });
 });

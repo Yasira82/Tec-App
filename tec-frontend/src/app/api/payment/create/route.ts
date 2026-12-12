@@ -4,6 +4,7 @@ import { isE2eMode }                 from '@/lib/server/e2e-mode';
 import { fetchWithTimeout }          from '@/lib/server/fetch-with-timeout';
 import { networkMetadata }           from '@/lib/pi-network';
 import { checkAssetQuota }           from '@/lib/subscription/plan.server';
+import { refreshSession, sessionUnavailable, writeRotated, type RefreshOk } from '@/lib/server/session-refresh';
 
 const GATEWAY = process.env.API_GATEWAY_URL ?? '';
 
@@ -15,30 +16,6 @@ function getUserIdFromCookie(req: NextRequest): string | null {
     if (!raw) return null;
     const user = JSON.parse(decodeURIComponent(raw));
     return user?.id ?? user?.uid ?? null;
-  } catch { return null; }
-}
-
-// ✅ Fix: الـ refresh token بيتبعت في Authorization header
-async function refreshAccessToken(req: NextRequest): Promise<string | null> {
-  try {
-    const refreshToken = req.cookies.get('tec_refresh_token')?.value;
-    if (!refreshToken) return null;
-
-    const res = await fetchWithTimeout(
-      `${GATEWAY}/api/v1/auth/refresh`,
-      {
-        method:  'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization:  `Bearer ${refreshToken}`, // ✅ header مش body
-        },
-      },
-      10000,
-    );
-
-    if (!res.ok) return null;
-    const data = await res.json().catch(() => ({}));
-    return data?.tokens?.accessToken ?? data?.token ?? null;
   } catch { return null; }
 }
 
@@ -61,6 +38,9 @@ export async function POST(req: NextRequest) {
   }
 
   const requestId = req.headers.get('x-request-id') ?? randomUUID();
+  // Once the refresh token is spent, the rotated pair is the only one that works:
+  // EVERY answer after that point carries it, the catch below included (C-1).
+  let rotated: RefreshOk | null = null;
 
   try {
     const body = await req.json();
@@ -169,12 +149,18 @@ export async function POST(req: NextRequest) {
       body: upstreamBody,
     });
 
-    // ✅ لو 401 — جرب refresh وحاول تاني
+    // 401 → refresh once (the shared refresh, C-1 + C-6) and try again. The rotated
+    // session goes back on THIS response; a temporary failure is 503, never a sign-out.
     if (res.status === 401) {
-      const newToken = await refreshAccessToken(req);
+      const outcome = await refreshSession(req);
+      if (outcome.kind === 'unavailable') {
+        console.error('[create] refresh unavailable', { reason: outcome.reason, requestId });
+        return sessionUnavailable({ 'X-Request-ID': requestId });
+      }
 
-      if (newToken) {
-        authHeader = `Bearer ${newToken}`;
+      if (outcome.kind === 'ok') {
+        rotated = outcome;
+        authHeader = `Bearer ${outcome.accessToken}`;
         res = await fetchWithTimeout(`${GATEWAY}/api/v1/payments/create`, {
           method:  'POST',
           headers: {
@@ -196,15 +182,19 @@ export async function POST(req: NextRequest) {
 
     const data = await res.json().catch(() => ({}));
 
-    return NextResponse.json(data, {
+    const out = NextResponse.json(data, {
       status:  res.status,
       headers: { 'X-Request-ID': requestId },
     });
+    if (rotated) writeRotated(out, req, rotated);
+    return out;
   } catch (err) {
     console.error('[create] error:', err);
-    return NextResponse.json(
+    const out = NextResponse.json(
       { error: 'Service unavailable', requestId },
       { status: 503, headers: { 'X-Request-ID': requestId } },
     );
+    if (rotated) writeRotated(out, req, rotated);
+    return out;
   }
 }

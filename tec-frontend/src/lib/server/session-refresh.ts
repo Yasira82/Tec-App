@@ -21,9 +21,12 @@ import { withAccountId } from '@/lib/auth/account-id';
  *
  * C-6: there are three outcomes, kept apart.
  *   ok          2xx carrying an access token — the session goes on.
- *   refused     auth-service refused the token: 401, or another 4xx that is not a
- *               temporary one (400, 403). Only this may end the session.
- *   unavailable 5xx, 408, 429, a timeout, a network failure, or a 2xx without BOTH tokens.
+ *   refused     auth-service refused the token: 401, 400 or 403 — exactly these three.
+ *               Only this may end the session.
+ *   unavailable everything else: 5xx, 408, 429, any status the contract does not name
+ *               (404, 409, 422, …), a timeout, a network failure, or a 2xx without BOTH
+ *               tokens. A status nobody defined is not a refusal of the token, and must
+ *               not sign a person out (review of #334).
  *               A 2xx with an access token and no refresh token breaks the rotation contract:
  *               the old refresh token is spent, and accepting it would leave the browser
  *               holding the spent one (review of #334).
@@ -59,7 +62,8 @@ const inflight = new Map<string, Promise<RefreshOutcome>>();
 /** For tests only: forget every in-flight and reused outcome. */
 export function resetRefreshFlightsForTests(): void { inflight.clear(); }
 
-const isTemporary = (status: number) => status >= 500 || status === 408 || status === 429;
+/** The only answers that refuse the token. Every other non-2xx is unavailable (fail safe: no sign-out). */
+const REFUSED = new Set([400, 401, 403]);
 
 async function spend(refreshToken: string, timeoutMs: number): Promise<RefreshOutcome> {
   // No gateway configured → a relative URL, which fetch refuses on the server → unavailable.
@@ -80,8 +84,8 @@ async function spend(refreshToken: string, timeoutMs: number): Promise<RefreshOu
 
   const data = (await res.json().catch(() => ({}))) as Record<string, any>;
   if (!res.ok) {
-    if (isTemporary(res.status)) return { kind: 'unavailable', reason: `gateway_${res.status}` };
-    return { kind: 'refused', status: res.status, body: data };
+    if (REFUSED.has(res.status)) return { kind: 'refused', status: res.status, body: data };
+    return { kind: 'unavailable', reason: `gateway_${res.status}` };
   }
 
   const accessToken = data.token ?? data.accessToken ?? data.tokens?.accessToken

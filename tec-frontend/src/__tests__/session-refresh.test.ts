@@ -303,9 +303,12 @@ describe('the shared refresh itself', () => {
     expect(calls.filter((u) => u.includes('/api/v1/auth/refresh'))).toHaveLength(1);
     expect(a).toEqual(b);
   });
-  it('408 and 429 are temporary; 400 and 403 are refusals', async () => {
+  it('only 400, 401 and 403 are refusals; 408, 429 and any status the contract does not name are unavailable', async () => {
     const { refreshSession, resetRefreshFlightsForTests } = await import('@/lib/server/session-refresh');
-    for (const [status, kind] of [[408, 'unavailable'], [429, 'unavailable'], [400, 'refused'], [403, 'refused']] as const) {
+    for (const [status, kind] of [
+      [400, 'refused'], [401, 'refused'], [403, 'refused'],
+      [408, 'unavailable'], [429, 'unavailable'], [404, 'unavailable'], [409, 'unavailable'], [422, 'unavailable'], [418, 'unavailable'],
+    ] as const) {
       resetRefreshFlightsForTests();
       vi.stubGlobal('fetch', vi.fn(async () => json({}, status)));
       expect((await refreshSession(post('/x', SESSION))).kind, String(status)).toBe(kind);
@@ -333,6 +336,17 @@ describe('the shared refresh itself', () => {
     await expectC6(res, '503');
     expect(n).toBe(1);   // no retry with a token that came without its pair
   });
+  for (const status of [404, 409] as const) {
+    it(`a ${status} from the refresh signs nobody out: 503 + Retry-After, no cookie — the refresh route and a BFF path`, async () => {
+      vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) =>
+        String(input).includes('/api/v1/auth/refresh') ? json({ error: 'x' }, status) : json({}, 401)));
+      await expectC6(await (await import('@/app/api/auth/refresh/route')).POST(post('/api/auth/refresh', SESSION)), '503');
+      const { resetRefreshFlightsForTests } = await import('@/lib/server/session-refresh');
+      resetRefreshFlightsForTests();
+      await expectC6(await (await import('@/app/api/payment/create/route')).POST(
+        post('/api/payment/create', SESSION, { amount: 1, currency: 'PI', payment_method: 'pi' })), '503');
+    });
+  }
   it('a 2xx without a token is temporary, not a refusal', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => json({ data: {} })));
     const { refreshSession } = await import('@/lib/server/session-refresh');

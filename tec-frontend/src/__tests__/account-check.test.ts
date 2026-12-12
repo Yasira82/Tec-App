@@ -61,7 +61,8 @@ describe('ensureCanonicalAccount', () => {
 
   it('the refresh route says which account the session belongs to', () => {
     const route = readFileSync(join(process.cwd(), 'src/app/api/auth/refresh/route.ts'), 'utf8');
-    expect(route).toMatch(/NextResponse\.json\(\{ token: newAccessToken, accountId \}\)/);
+    expect(route).toMatch(/NextResponse\.json\(\{ token: outcome\.accessToken, accountId: outcome\.accountId \}\)/);
+    // Behaviour: session-refresh.test.ts («the refresh route: ok → token, accountId and every rotated cookie»).
   });
 
   it('every sign-out waits for the server before leaving the page', () => {

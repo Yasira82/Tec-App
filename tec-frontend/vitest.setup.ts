@@ -1,4 +1,10 @@
-import { vi } from 'vitest';
+import { vi, beforeEach } from 'vitest';
+import { resetRefreshFlightsForTests } from '@/lib/server/session-refresh';
+
+// The server refresh is single-flight per refresh-token value and keeps a finished
+// outcome for 5 s (lib/server/session-refresh.ts). Tests reuse token values, so one
+// test's outcome must never answer the next one's refresh.
+beforeEach(() => { resetRefreshFlightsForTests(); });
 
 // Firebase
 vi.mock('firebase/app', () => ({

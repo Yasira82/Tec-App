@@ -496,12 +496,13 @@ describe('/api/payment/create', () => {
     expect(res.status).toBe(201);
   });
 
-  it('retries with refreshed token after initial 401', async () => {
+  it('retries with refreshed token after initial 401, and the rotated pair goes back (C-1)', async () => {
     const { POST } = await import('@/app/api/payment/create/route');
     mockFetchTimeout
       .mockResolvedValueOnce(gw({}, 401))                                    // initial create → 401
-      .mockResolvedValueOnce(gw({ tokens: { accessToken: 'new-tok' } }))     // refresh call
       .mockResolvedValueOnce(gw({ payment_id: 'p-retry' }, 201));            // retry create
+    // The refresh is the shared one (session-refresh.ts), on fetch.
+    fetchSpy.mockImplementationOnce(() => gw({ tokens: { accessToken: 'new-tok', refreshToken: 'new-ref' } }));
 
     const res = await POST(makeReq({
       method:  'POST',
@@ -510,7 +511,9 @@ describe('/api/payment/create', () => {
       body:    validBody,
     }));
     expect(res.status).toBe(201);
-    expect(mockFetchTimeout).toHaveBeenCalledTimes(3);
+    expect(mockFetchTimeout).toHaveBeenCalledTimes(2);
+    expect(res.cookies.get('tec_refresh_token')?.value).toBe('new-ref');
+    expect(res.cookies.get('tec_access_token')?.value).toBe('new-tok');
   });
 
   it('returns 401 when initial create gets 401 and no refresh token available', async () => {
@@ -528,11 +531,10 @@ describe('/api/payment/create', () => {
     expect(data.error).toMatch(/Session expired/);
   });
 
-  it('returns 401 when refresh call itself fails', async () => {
+  it('returns 401 when the refresh is refused', async () => {
     const { POST } = await import('@/app/api/payment/create/route');
-    mockFetchTimeout
-      .mockResolvedValueOnce(gw({}, 401))    // initial create → 401
-      .mockResolvedValueOnce(gwErr(400));     // refresh call fails
+    mockFetchTimeout.mockResolvedValueOnce(gw({}, 401));    // initial create → 401
+    fetchSpy.mockImplementationOnce(() => gwErr(400));      // refresh refused
 
     const res = await POST(makeReq({
       method:  'POST',
@@ -980,32 +982,33 @@ describe('/api/payment/approve', () => {
     expect(json.success).toBe(true);
   });
 
-  it('payment_id flow: 401 → refresh → retry succeeds', async () => {
+  it('payment_id flow: 401 → refresh → retry succeeds, and the rotated pair goes back (C-1)', async () => {
     mockFetchTimeout
       .mockResolvedValueOnce({ ok: false, status: 401, json: async () => ({}) })       // initial approve 401
-      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ token: 'new-tok' }) }) // refresh
       .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ success: true }) });    // retry approve
+    // The shared refresh, at the gateway directly (no hop through /api/auth/refresh).
+    fetchSpy.mockImplementationOnce(() => gw({ token: 'new-tok', refreshToken: 'new-ref' }));
 
     const { POST } = await import('@/app/api/payment/approve/route');
     const res  = await POST(makeReq({
       method:  'POST',
-      cookies: { tec_access_token: 'tok', tec_csrf: 'csrf-val' },
+      cookies: { tec_access_token: 'tok', tec_csrf: 'csrf-val', tec_refresh_token: 'ref' },
       body:    { payment_id: 'p-1' },
     }));
     const json = await res.json();
     expect(json.success).toBe(true);
-    expect(mockFetchTimeout).toHaveBeenCalledTimes(3);
+    expect(mockFetchTimeout).toHaveBeenCalledTimes(2);
+    expect(res.cookies.get('tec_refresh_token')?.value).toBe('new-ref');
   });
 
-  it('payment_id flow: 401 and refresh fails → 401', async () => {
-    mockFetchTimeout
-      .mockResolvedValueOnce({ ok: false, status: 401, json: async () => ({}) })
-      .mockResolvedValueOnce({ ok: false, status: 401, json: async () => ({}) }); // refresh fails
+  it('payment_id flow: 401 and refresh refused → 401', async () => {
+    mockFetchTimeout.mockResolvedValueOnce({ ok: false, status: 401, json: async () => ({}) });
+    fetchSpy.mockImplementationOnce(() => gwErr(401)); // refresh refused
 
     const { POST } = await import('@/app/api/payment/approve/route');
     const res = await POST(makeReq({
       method:  'POST',
-      cookies: { tec_access_token: 'tok' },
+      cookies: { tec_access_token: 'tok', tec_refresh_token: 'ref' },
       body:    { payment_id: 'p-1' },
     }));
     expect(res.status).toBe(401);

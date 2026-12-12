@@ -69,6 +69,8 @@ function makeReq({
         return v !== undefined ? { value: v } : undefined;
       },
       getAll: () => Object.entries(cookies).map(([name, value]) => ({ name, value })),
+      // A real NextRequest has it: createHandler hands the refreshed token to the handler this way.
+      set:    (name: string, value: string) => { cookies[name] = value; },
     },
     headers: {
       get: (name: string) => {
@@ -460,11 +462,13 @@ describe('GET /api/bff/wallet/balance', () => {
       .mockResolvedValueOnce(gw({ wallets: [{ id: 'w-2', balance: 5, currency: 'PI', is_primary: true, wallet_address: null, updated_at: '2024-01-01' }] }));
     const { GET } = await import('@/app/api/bff/wallet/balance/route');
     const res  = await GET(makeReq({
-      cookies: { tec_access_token: 'expired-tok', tec_csrf: 'csrf-val' },
+      cookies: { tec_access_token: 'expired-tok', tec_csrf: 'csrf-val', tec_refresh_token: 'ref' },
     }));
     const body = await res.json();
     expect(body.balance).toBe('5');
     expect(fetchSpy).toHaveBeenCalledTimes(3);
+    // The shared refresh's rotated session goes back on this response (C-1).
+    expect(res.headers.getSetCookie().some((c: string) => c.startsWith('tec_access_token=new-tok'))).toBe(true);
   });
 
   it('exercises the re-fetch-still-401 path: 3 fetch calls made', async () => {
@@ -474,9 +478,12 @@ describe('GET /api/bff/wallet/balance', () => {
       .mockResolvedValueOnce({ ok: true,  status: 200, json: async () => ({ token: 'new-tok' }) } as any)
       .mockResolvedValueOnce({ ok: false, status: 401, json: async () => ({ error: { code: 'TOKEN_EXPIRED' } }) } as any);
     const { GET } = await import('@/app/api/bff/wallet/balance/route');
-    await GET(makeReq({ cookies: { tec_access_token: 'expired-tok' } }));
-    // Verifies: initial wallet fetch → refresh → retry wallet fetch
+    const res = await GET(makeReq({ cookies: { tec_access_token: 'expired-tok', tec_refresh_token: 'ref' } }));
+    // Verifies: initial wallet fetch → refresh → retry wallet fetch — and a still-expired
+    // answer is 401 TOKEN_EXPIRED, never a balance of 0.
     expect(fetchSpy).toHaveBeenCalledTimes(3);
+    expect(res.status).toBe(401);
+    expect((await res.json()).error).toBe('TOKEN_EXPIRED');
   });
 
   it('returns zero balance when 401 without TOKEN_EXPIRED code', async () => {
@@ -814,30 +821,31 @@ describe('POST /api/payment/approve (remaining branches)', () => {
   it('piId flow: 401 on create → refresh succeeds → retry create succeeds → approve', async () => {
     mockFetchTimeout
       .mockResolvedValueOnce({ ok: false, status: 401, json: async () => ({}) })                                // create → 401
-      .mockResolvedValueOnce({ ok: true,  status: 200, json: async () => ({ token: 'new-tok' }) })              // refresh
       .mockResolvedValueOnce({ ok: true,  status: 201, json: async () => ({ data: { payment: { id: 'db-id' } } }) }) // retry create
       .mockResolvedValueOnce({ ok: true,  status: 200, json: async () => ({ success: true, status: 'approved' }) }); // approve
+    // The shared refresh, at the gateway directly.
+    fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ token: 'new-tok', refreshToken: 'new-ref' }) } as any);
 
     const { POST } = await import('@/app/api/payment/approve/route');
     const res  = await POST(makeReq({
       method:  'POST',
-      cookies: { tec_access_token: 'tok', tec_csrf: 'csrf-v', tec_user: encodeURIComponent(JSON.stringify({ id: 'u-1' })) },
+      cookies: { tec_access_token: 'tok', tec_csrf: 'csrf-v', tec_refresh_token: 'ref', tec_user: encodeURIComponent(JSON.stringify({ id: 'u-1' })) },
       body:    { paymentId: 'pi-abc', amount: 5 },
     }));
     const json = await res.json();
     expect(json.success).toBe(true);
-    expect(mockFetchTimeout).toHaveBeenCalledTimes(4);
+    expect(mockFetchTimeout).toHaveBeenCalledTimes(3);
+    expect(res.cookies.get('tec_refresh_token')?.value).toBe('new-ref');
   });
 
   it('piId flow: 401 on create → refresh fails → 401', async () => {
-    mockFetchTimeout
-      .mockResolvedValueOnce({ ok: false, status: 401, json: async () => ({}) })    // create → 401
-      .mockResolvedValueOnce({ ok: false, status: 401, json: async () => ({}) });   // refresh fails
+    mockFetchTimeout.mockResolvedValueOnce({ ok: false, status: 401, json: async () => ({}) });    // create → 401
+    fetchSpy.mockResolvedValueOnce({ ok: false, status: 401, json: async () => ({}) } as any);    // refresh refused
 
     const { POST } = await import('@/app/api/payment/approve/route');
     const res = await POST(makeReq({
       method:  'POST',
-      cookies: { tec_access_token: 'tok', tec_csrf: 'csrf-v' },
+      cookies: { tec_access_token: 'tok', tec_csrf: 'csrf-v', tec_refresh_token: 'ref' },
       body:    { paymentId: 'pi-abc' },
     }));
     expect(res.status).toBe(401);

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { isE2eMode } from '@/lib/server/e2e-mode';
-import { gatewayPost, getAccessToken } from '@/lib/server/payment-gateway';
+import { gatewayPost, getAccessToken, respondGateway } from '@/lib/server/payment-gateway';
 
 export async function POST(req: NextRequest) {
   if (!getAccessToken(req)) {
@@ -19,6 +19,7 @@ export async function POST(req: NextRequest) {
 
   // gatewayPost refreshes an expired token once so cancel never fails with
   // TOKEN_EXPIRED and leave the payment stuck.
-  const { status, data } = await gatewayPost(req, '/api/payment/cancel', { pi_payment_id });
-  return NextResponse.json(data, { status });
+  const result = await gatewayPost(req, '/api/payment/cancel', { pi_payment_id });
+  // The rotated session (if the token was refreshed) and Retry-After travel with the answer (C-1 + C-6).
+  return respondGateway(req, result);
 }

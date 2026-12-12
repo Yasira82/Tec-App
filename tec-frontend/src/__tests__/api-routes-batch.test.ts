@@ -117,13 +117,17 @@ describe('POST /api/auth/refresh', () => {
     expect(cookieNames).toContain('tec_refresh_token');
   });
 
-  it('sets cookies without new refresh token (no refreshToken in response)', async () => {
+  it('an access token WITHOUT a refresh token is not a success: 503, no cookie (review of #334)', async () => {
+    // auth-service always rotates. Accepting the access token alone would leave the
+    // browser holding the refresh token that was just spent.
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
       ok: true, status: 200, json: async () => ({ accessToken: 'new-access-tok' }),
     } as Response);
     const { POST } = await import('@/app/api/auth/refresh/route');
     const res = await POST(req({ method: 'POST', cookies: { tec_refresh_token: 'old-tok' } }));
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(503);
+    expect(res.headers.get('Retry-After')).toBe('5');
+    expect(res.cookies.getAll()).toEqual([]);
   });
 
   it('returns 503 and NAMES the hop when the gateway cannot be reached', async () => {

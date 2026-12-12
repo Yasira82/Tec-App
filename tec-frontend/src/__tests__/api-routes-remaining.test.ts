@@ -458,7 +458,7 @@ describe('GET /api/bff/wallet/balance', () => {
     // 3rd call: wallet data
     fetchSpy
       .mockResolvedValueOnce({ ok: false, status: 401, json: async () => ({ error: { code: 'TOKEN_EXPIRED' } }) } as any)
-      .mockResolvedValueOnce({ ok: true,  status: 200, json: async () => ({ token: 'new-tok' }) } as any)
+      .mockResolvedValueOnce({ ok: true,  status: 200, json: async () => ({ token: 'new-tok', refreshToken: 'new-ref' }) } as any)
       .mockResolvedValueOnce(gw({ wallets: [{ id: 'w-2', balance: 5, currency: 'PI', is_primary: true, wallet_address: null, updated_at: '2024-01-01' }] }));
     const { GET } = await import('@/app/api/bff/wallet/balance/route');
     const res  = await GET(makeReq({
@@ -475,7 +475,7 @@ describe('GET /api/bff/wallet/balance', () => {
     mockJwtVerify.mockResolvedValueOnce({ payload: { sub: 'u-1' } });
     fetchSpy
       .mockResolvedValueOnce({ ok: false, status: 401, json: async () => ({ error: { code: 'TOKEN_EXPIRED' } }) } as any)
-      .mockResolvedValueOnce({ ok: true,  status: 200, json: async () => ({ token: 'new-tok' }) } as any)
+      .mockResolvedValueOnce({ ok: true,  status: 200, json: async () => ({ token: 'new-tok', refreshToken: 'new-ref' }) } as any)
       .mockResolvedValueOnce({ ok: false, status: 401, json: async () => ({ error: { code: 'TOKEN_EXPIRED' } }) } as any);
     const { GET } = await import('@/app/api/bff/wallet/balance/route');
     const res = await GET(makeReq({ cookies: { tec_access_token: 'expired-tok', tec_refresh_token: 'ref' } }));

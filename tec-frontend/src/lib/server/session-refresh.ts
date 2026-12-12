@@ -23,7 +23,10 @@ import { withAccountId } from '@/lib/auth/account-id';
  *   ok          2xx carrying an access token — the session goes on.
  *   refused     auth-service refused the token: 401, or another 4xx that is not a
  *               temporary one (400, 403). Only this may end the session.
- *   unavailable 5xx, 408, 429, a timeout, a network failure, or a 2xx without a token.
+ *   unavailable 5xx, 408, 429, a timeout, a network failure, or a 2xx without BOTH tokens.
+ *               A 2xx with an access token and no refresh token breaks the rotation contract:
+ *               the old refresh token is spent, and accepting it would leave the browser
+ *               holding the spent one (review of #334).
  *               Temporary: never 401, never `SESSION_EXPIRED`, no cookie cleared — the
  *               caller answers 503 with `Retry-After` (`sessionUnavailable`).
  *
@@ -41,7 +44,8 @@ export const RETRY_AFTER_S = 5;
 export interface RefreshOk {
   kind:         'ok';
   accessToken:  string;
-  refreshToken: string | null;
+  /** Required: auth-service always rotates (tec-auth-service `refreshToken()`), so a pair or nothing. */
+  refreshToken: string;
   csrf:         string;
   /** The account the new tokens are for (auth-service may move a duplicate's session). */
   accountId:    string | null;
@@ -86,11 +90,14 @@ async function spend(refreshToken: string, timeoutMs: number): Promise<RefreshOu
     return { kind: 'unavailable', reason: 'no_token_in_response' };
   }
   const refresh = data.refreshToken ?? data.tokens?.refreshToken ?? data.data?.refreshToken ?? null;
+  if (typeof refresh !== 'string' || !refresh) {
+    return { kind: 'unavailable', reason: 'no_refresh_token_in_response' };
+  }
   const accountId = data.user?.id ?? data.data?.user?.id ?? null;
   return {
     kind:         'ok',
     accessToken,
-    refreshToken: typeof refresh === 'string' && refresh ? refresh : null,
+    refreshToken: refresh,
     csrf:         randomUUID(),
     accountId:    typeof accountId === 'string' && accountId ? accountId : null,
   };
@@ -125,9 +132,7 @@ export function writeRotated(res: NextResponse, req: NextRequest, ok: RefreshOk)
   // The one change: the account auth-service moved the session to (#395/#396).
   const user = withAccountId(req.cookies.get('tec_user')?.value, ok.accountId);
   if (user) res.cookies.set('tec_user', user, { ...COOKIE, httpOnly: false, maxAge: 60 * 60 * 24 });
-  if (ok.refreshToken) {
-    res.cookies.set('tec_refresh_token', ok.refreshToken, { ...COOKIE, httpOnly: true, maxAge: 60 * 60 * 24 * 7 });
-  }
+  res.cookies.set('tec_refresh_token', ok.refreshToken, { ...COOKIE, httpOnly: true, maxAge: 60 * 60 * 24 * 7 });
 }
 
 /**

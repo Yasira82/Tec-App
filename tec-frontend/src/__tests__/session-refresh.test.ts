@@ -311,6 +311,28 @@ describe('the shared refresh itself', () => {
       expect((await refreshSession(post('/x', SESSION))).kind, String(status)).toBe(kind);
     }
   });
+  it('a 2xx with an access token but NO refresh token is temporary — the rotation contract is broken (review of #334)', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => json({ token: 'new-access' })));
+    const { refreshSession } = await import('@/lib/server/session-refresh');
+    const outcome = await refreshSession(post('/x', SESSION));
+    expect(outcome).toEqual({ kind: 'unavailable', reason: 'no_refresh_token_in_response' });
+  });
+  it('the refresh route, given an access token alone: 503 + Retry-After, no cookie written or cleared', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => json({ token: 'new-access', user: { id: 'u-1' } })));
+    const res = await (await import('@/app/api/auth/refresh/route')).POST(post('/api/auth/refresh', SESSION));
+    await expectC6(res, '503');
+  });
+  it('a BFF path, given an access token alone: 503, the old token NOT replaced by a lone access token', async () => {
+    let n = 0;
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes('/api/v1/auth/refresh')) return json({ token: 'new-access' });
+      n += 1;
+      return json({}, 401);
+    }));
+    const res = await (await import('@/app/api/payment/cancel/route')).POST(post('/api/payment/cancel', SESSION, { pi_payment_id: 'pi-1' }));
+    await expectC6(res, '503');
+    expect(n).toBe(1);   // no retry with a token that came without its pair
+  });
   it('a 2xx without a token is temporary, not a refusal', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => json({ data: {} })));
     const { refreshSession } = await import('@/lib/server/session-refresh');

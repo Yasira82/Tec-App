@@ -20,7 +20,8 @@ import { withAccountId } from '@/lib/auth/account-id';
  * `tec_csrf`).
  *
  * C-6: there are three outcomes, kept apart.
- *   ok          2xx carrying an access token — the session goes on.
+ *   ok          2xx carrying BOTH a non-empty access token and a non-empty refresh token —
+ *               the session goes on with the rotated pair.
  *   refused     auth-service refused the token: 401, 400 or 403 — exactly these three.
  *               Only this may end the session.
  *   unavailable everything else: 5xx, 408, 429, any status the contract does not name

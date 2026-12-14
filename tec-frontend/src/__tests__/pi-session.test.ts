@@ -876,6 +876,28 @@ describe('accessToken', () => {
     expect(piSession.accessToken).toBeNull();
   });
 
+  it('a new handshake with no usable token clears the old token', async () => {
+    basePiMock.authenticate.mockResolvedValue({ accessToken: 'pi-tok-old', user: { uid: 'test-uid' } });
+    (window as any).Pi = { ...basePiMock };
+    expect(await piSession.ensureAuth()).toBe(true);
+    expect(piSession.accessToken).toBe('pi-tok-old');
+    // Force a fresh handshake whose answer carries no token.
+    (piSession as unknown as { authenticated: boolean }).authenticated = false;
+    basePiMock.authenticate.mockResolvedValue({ user: { uid: 'test-uid' } });
+    (window as any).Pi = { ...basePiMock };
+    expect(await piSession.ensureAuth()).toBe(true);
+    expect(piSession.accessToken).toBeNull();
+  });
+
+  it('login with no usable token clears the old token', () => {
+    piSession.markAuthenticated({ accessToken: 'pi-tok-old' });
+    piSession.markAuthenticated({ accessToken: '', user: { uid: 'u' } });
+    expect(piSession.accessToken).toBeNull();
+    piSession.markAuthenticated({ accessToken: 'pi-tok-old' });
+    piSession.markAuthenticated(undefined);
+    expect(piSession.accessToken).toBeNull();
+  });
+
   it('keeps the token from login (markAuthenticated with its answer)', () => {
     piSession.markAuthenticated({ accessToken: 'pi-tok-login', user: { uid: 'u' } });
     expect(piSession.accessToken).toBe('pi-tok-login');

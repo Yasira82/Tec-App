@@ -334,9 +334,12 @@ class PiSessionManager {
   }
 
   /** Keep Pi's access token from an authenticate answer, if it carries one. */
+  // Every handshake replaces the token. A new handshake whose answer has no
+  // usable token clears the old one, so a payment never carries a token from
+  // an earlier sign-in (the backend checks the payer with it).
   private rememberAccessToken(answered: unknown): void {
     const t = (answered as { accessToken?: unknown } | null | undefined)?.accessToken;
-    if (typeof t === 'string' && t) this.piAccessToken = t;
+    this.piAccessToken = typeof t === 'string' && t ? t : null;
   }
 
   private _fail(error: PiAuthError): PiAuthResult {

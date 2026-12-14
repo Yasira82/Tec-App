@@ -204,7 +204,7 @@ describe('a login is adopted, not repeated', () => {
     const auth = require('node:fs').readFileSync(
       require('node:path').join(process.cwd(), 'src/lib-client/pi/pi-auth.ts'), 'utf8');
     const lines: string[] = auth.split('\n');
-    const mark   = lines.findIndex(l => l.includes('piSession.markAuthenticated()'));
+    const mark   = lines.findIndex(l => l.includes('piSession.markAuthenticated('));
     const thenAt = lines.findIndex(l => l.includes('.then(result => {'));
     const catchAt = lines.findIndex(l => l.includes('.catch(err'));
     expect(mark).toBeGreaterThan(thenAt);   // inside the success handler

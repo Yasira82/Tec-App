@@ -353,7 +353,7 @@ const authenticateWithTimeout = async (timeout?: number): Promise<PiAuthResult> 
         // modal queued behind login on the gate and burned its own 25s budget
         // waiting — and the retry a minute later "worked" only because
         // `authenticated` was then already true.
-        piSession.markAuthenticated();
+        piSession.markAuthenticated(result);
         resolve(result);
       })
       .catch(err   => { clearTimeout(timer); reject(err);     });

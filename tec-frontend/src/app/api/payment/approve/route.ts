@@ -52,6 +52,16 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const { payment_id, paymentId, pi_payment_id } = body;
 
+    // Pi's access token from Pi.authenticate in this app, so the payment service can
+    // check (Pi /v2/me) that the Pioneer paying is the signed-in account
+    // (Tec-core-backend #589). Optional until every client sends it; passed through
+    // to approve only, never stored or logged here.
+    const piToken: unknown = body?.pi_access_token;
+    if (piToken !== undefined && (typeof piToken !== 'string' || piToken.length < 1 || piToken.length > 4096)) {
+      return NextResponse.json({ error: 'Invalid pi_access_token' }, { status: 400 });
+    }
+    const piTokenField = typeof piToken === 'string' ? { pi_access_token: piToken } : {};
+
     // ✅ لو payment_id موجود → approve بس (الـ flow القديم)
     if (payment_id) {
       if (isE2eMode()) {
@@ -65,7 +75,7 @@ export async function POST(req: NextRequest) {
           ...(process.env.INTERNAL_SECRET && { 'x-internal-key': process.env.INTERNAL_SECRET }),
           'Idempotency-Key': randomUUID(),
         },
-        body: JSON.stringify({ payment_id, pi_payment_id }),
+        body: JSON.stringify({ payment_id, pi_payment_id, ...piTokenField }),
       });
       if (res.status === 401) {
         const t = await renew();
@@ -79,7 +89,7 @@ export async function POST(req: NextRequest) {
             ...(process.env.INTERNAL_SECRET && { 'x-internal-key': process.env.INTERNAL_SECRET }),
             'Idempotency-Key': randomUUID(),
           },
-          body: JSON.stringify({ payment_id, pi_payment_id }),
+          body: JSON.stringify({ payment_id, pi_payment_id, ...piTokenField }),
         });
       }
       const data = await res.json().catch(() => ({}));
@@ -156,7 +166,7 @@ export async function POST(req: NextRequest) {
         ...(process.env.INTERNAL_SECRET && { 'x-internal-key': process.env.INTERNAL_SECRET }),
         'Idempotency-Key': `approve-${piId}`,
       },
-      body: JSON.stringify({ payment_id: dbPaymentId, pi_payment_id: piId }),
+      body: JSON.stringify({ payment_id: dbPaymentId, pi_payment_id: piId, ...piTokenField }),
     });
 
     const approveData = await approveRes.json().catch(() => ({}));

@@ -1065,6 +1065,74 @@ describe('/api/payment/approve', () => {
     expect(res.status).toBe(422);
   });
 
+  // ── pi_access_token (Tec-core-backend #589) ──────────────────────────────
+  const sentBody = (call: number) => JSON.parse(String((mockFetchTimeout.mock.calls[call][1] as RequestInit).body));
+
+  it('payment_id flow: forwards pi_access_token with the approve', async () => {
+    mockFetchTimeout.mockResolvedValueOnce(gw({ success: true }));
+    const { POST } = await import('@/app/api/payment/approve/route');
+    await POST(makeReq({
+      method:  'POST',
+      cookies: { tec_access_token: 'tok' },
+      body:    { payment_id: 'p-1', pi_payment_id: 'pi-1', pi_access_token: 'pi-tok' },
+    }));
+    expect(sentBody(0)).toEqual({ payment_id: 'p-1', pi_payment_id: 'pi-1', pi_access_token: 'pi-tok' });
+  });
+
+  it('payment_id flow: the retry after a refresh carries pi_access_token too', async () => {
+    mockFetchTimeout
+      .mockResolvedValueOnce({ ok: false, status: 401, json: async () => ({}) })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ success: true }) });
+    fetchSpy.mockImplementationOnce(() => gw({ token: 'new-tok', refreshToken: 'new-ref' }));
+    const { POST } = await import('@/app/api/payment/approve/route');
+    await POST(makeReq({
+      method:  'POST',
+      cookies: { tec_access_token: 'tok', tec_refresh_token: 'ref' },
+      body:    { payment_id: 'p-1', pi_payment_id: 'pi-1', pi_access_token: 'pi-tok' },
+    }));
+    expect(sentBody(1).pi_access_token).toBe('pi-tok');
+  });
+
+  it('piId flow: the approve carries pi_access_token, the create does not', async () => {
+    mockFetchTimeout
+      .mockResolvedValueOnce({ ok: true, status: 201, json: async () => ({ data: { payment: { id: 'db-id' } } }) })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ success: true }) });
+    const { POST } = await import('@/app/api/payment/approve/route');
+    await POST(makeReq({
+      method:  'POST',
+      cookies: { tec_access_token: 'tok' },
+      body:    { paymentId: 'pi-123', amount: 5, pi_access_token: 'pi-tok' },
+    }));
+    expect(sentBody(0).pi_access_token).toBeUndefined();
+    expect(sentBody(1)).toEqual({ payment_id: 'db-id', pi_payment_id: 'pi-123', pi_access_token: 'pi-tok' });
+  });
+
+  it('an approve without it (older clients) sends no pi_access_token key', async () => {
+    mockFetchTimeout.mockResolvedValueOnce(gw({ success: true }));
+    const { POST } = await import('@/app/api/payment/approve/route');
+    await POST(makeReq({
+      method:  'POST',
+      cookies: { tec_access_token: 'tok' },
+      body:    { payment_id: 'p-1', pi_payment_id: 'pi-1' },
+    }));
+    expect(sentBody(0)).toEqual({ payment_id: 'p-1', pi_payment_id: 'pi-1' });
+  });
+
+  it.each([
+    ['empty',        ''],
+    ['too long',     'x'.repeat(4097)],
+    ['not a string', 123],
+  ])('a pi_access_token that is %s → 400, nothing sent', async (_label, value) => {
+    const { POST } = await import('@/app/api/payment/approve/route');
+    const res = await POST(makeReq({
+      method:  'POST',
+      cookies: { tec_access_token: 'tok' },
+      body:    { payment_id: 'p-1', pi_payment_id: 'pi-1', pi_access_token: value },
+    }));
+    expect(res.status).toBe(400);
+    expect(mockFetchTimeout).not.toHaveBeenCalled();
+  });
+
   it('piId flow: create success but no payment ID → 500', async () => {
     mockFetchTimeout.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({}) }); // no ID in response
 

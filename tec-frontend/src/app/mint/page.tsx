@@ -136,6 +136,7 @@ function MintPageInner() {
                   body: JSON.stringify({
                     payment_id:    internalPaymentId ?? piPaymentId,
                     pi_payment_id: piPaymentId,
+                    ...(piSession.accessToken ? { pi_access_token: piSession.accessToken } : {}),
                   }),
                 });
                 if (!res.ok) {

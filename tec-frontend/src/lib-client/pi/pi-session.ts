@@ -65,6 +65,10 @@ class PiSessionManager {
   private paymentLockAt:        number             = 0;
   private _lastError:           PiAuthError | null = null;
   private _lastRawError:        string | null      = null;
+  // Pi's access token from the last handshake in THIS app, memory only (never
+  // storage). Sent with a payment's approve so the payment service can ask Pi
+  // (/v2/me) whether the Pioneer paying is the signed-in account (Tec-core-backend #589).
+  private piAccessToken:        string | null      = null;
 
   async ensurePaymentsReady(): Promise<boolean> {
     if (this.paymentsReadyPromise) return this.paymentsReadyPromise;
@@ -254,7 +258,8 @@ class PiSessionManager {
       );
 
       if (result && typeof (result as Promise<unknown>).then === 'function') {
-        await withTimeout(result as Promise<unknown>, RESOLVE_TIMEOUT_MS);
+        const answered = await withTimeout(result as Promise<unknown>, RESOLVE_TIMEOUT_MS);
+        this.rememberAccessToken(answered);
       }
       });
 
@@ -312,7 +317,8 @@ class PiSessionManager {
    * Scope-safe: only a login that asked for `payments` may call this, which is
    * the only login this app performs.
    */
-  markAuthenticated(): void {
+  markAuthenticated(answered?: unknown): void {
+    this.rememberAccessToken(answered);
     this.authenticated    = true;
     this.hasPaymentsScope = true;
     this.lastAuthAt       = Date.now();
@@ -327,7 +333,17 @@ class PiSessionManager {
     this._log('info', 'auth:adopted', 'session adopted from login');
   }
 
+  /** Keep Pi's access token from an authenticate answer, if it carries one. */
+  // Every handshake replaces the token. A new handshake whose answer has no
+  // usable token clears the old one, so a payment never carries a token from
+  // an earlier sign-in (the backend checks the payer with it).
+  private rememberAccessToken(answered: unknown): void {
+    const t = (answered as { accessToken?: unknown } | null | undefined)?.accessToken;
+    this.piAccessToken = typeof t === 'string' && t ? t : null;
+  }
+
   private _fail(error: PiAuthError): PiAuthResult {
+    this.piAccessToken            = null;
     this.authenticated            = false;
     this.hasPaymentsScope         = false;
     this._lastError               = error;
@@ -338,6 +354,7 @@ class PiSessionManager {
   }
 
   reset(): void {
+    this.piAccessToken            = null;
     this.authenticated            = false;
     this.hasPaymentsScope         = false;
     this.authPromise              = null;
@@ -370,6 +387,8 @@ class PiSessionManager {
   get isAuthInFlight():   boolean            { return this.authPromise !== null; }
 
   get isAuthenticated():  boolean            { return this.authenticated; }
+  /** Pi's access token from the last handshake in this app, or null. Memory only. */
+  get accessToken():      string | null      { return this.piAccessToken; }
   get hasScope():         boolean            { return this.hasPaymentsScope; }
   get isPaymentLocked():  boolean            { return this.paymentInFlight; }
   get lastError():        PiAuthError | null { return this._lastError; }
